@@ -1,10 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+const ENV_SAFE_TEMPLATE_RX = /(^|[\\/])\.env\.(example|sample|template)$/i;
 const SENSITIVE_PATTERNS = [
   /(^|[\\/])\.env(\..+)?$/i,
   /\.(pem|key|p12|pfx)$/i,
-  /(^|[\\/])(id_rsa|id_ed25519|credentials\.json|secrets?\..*)$/i
+  /(^|[\\/])(id_rsa|id_ed25519|credentials\.json|secrets?\..*)$/i,
+  /(^|[\\/])\.localbridge([\\/]|$)/i
 ];
 
 export class WorkspaceSecurityError extends Error {
@@ -226,7 +228,9 @@ export class WorkspaceManager {
   }
 
   isSensitive(relPath) {
-    return SENSITIVE_PATTERNS.some((rx) => rx.test(relPath));
+    const normalized = String(relPath || '');
+    if (ENV_SAFE_TEMPLATE_RX.test(normalized)) return false;
+    return SENSITIVE_PATTERNS.some((rx) => rx.test(normalized));
   }
 
   /** Serializes mutating operations per lock key (per-file path) so parallel AI chats edit different files simultaneously. */

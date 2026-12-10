@@ -14,14 +14,15 @@ export function validateToken(candidate, expected) {
   return crypto.timingSafeEqual(a, b);
 }
 
-/** Extracts auth token from Bearer header, X-LocalBridge-Token, or ?access_token=. */
-export function extractAuthToken(headers, url) {
+/** Extracts auth token from Bearer header, X-LocalBridge-Token, or optional ?access_token=. */
+export function extractAuthToken(headers, url, { allowQueryToken = true } = {}) {
   const authHeader = headers.authorization;
   if (typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')) {
     return authHeader.slice(7).trim();
   }
   const custom = headers['x-localbridge-token'];
   if (typeof custom === 'string' && custom.trim()) return custom.trim();
+  if (!allowQueryToken) return '';
   const q = url.searchParams.get('access_token');
   return q ? q.trim() : '';
 }

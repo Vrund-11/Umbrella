@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Umbrella · Forensic Mission Observatory</title>
+  <meta name="umbrella-admin" content="__UMBRELLA_ADMIN_TOKEN__" />
+  <title>Umbrella · Live MCP Dashboard</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2338bdf8' stroke-width='2.1'%3E%3Crect width='22' height='22' x='1' y='1' rx='6' fill='%23070b14' stroke='%231e293b'/%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' d='M12 4a8 8 0 0 1 8 8H4a8 8 0 0 1 8-8zm0 8v6a2 2 0 0 1-4 0'/%3E%3C/svg%3E" />
   <style>
     :root {
@@ -144,8 +145,8 @@
             </svg>
           </div>
           <div>
-            <div class="brand-title">Umbrella · Forensic Mission Observatory</div>
-            <div class="brand-sub" id="root-subtitle">Zero-Config · 0 MB Idle · Multi-Workspace AI Bridge</div>
+            <div class="brand-title">Umbrella · Live MCP Dashboard</div>
+            <div class="brand-sub" id="root-subtitle">Free Web AI Coding · Safe Gate · Multi-Workspace Bridge</div>
           </div>
         </div>
         <span id="status-pill" class="pill" style="color:var(--success)"><span class="dot pulse" style="background:var(--success)"></span> CONNECTING...</span>
@@ -157,12 +158,15 @@
         <button data-act="copy-claude">Copy URL+Token (Claude/GPT)</button>
         <button data-act="copy-token">Copy Token</button>
         <button data-act="show-token">Show Token</button>
+        <button id="gate-mode-btn" data-act="toggle-turbo" class="ok">Safety Gate: ON</button>
         <button data-act="kill-all" style="color:var(--warning)">Kill Child PIDs</button>
-        <button id="power-btn" class="danger" data-act="stop-daemon">Bridge: ON · Turn OFF (0 MB)</button>
+        <button id="power-btn" class="danger" data-act="stop-daemon">Bridge: ON · Turn OFF</button>
       </div>
     </div>
     <div id="token-box" class="subcard mono" style="display:none;word-break:break-all;border-color:rgba(56,189,248,0.3);"></div>
+    <div id="token-url-warn" class="banner-warn" style="display:none;"><strong>Password Warning:</strong> Your copied URL+Token contains your master PC bridge secret. Treat it like a password — never screenshot, paste in public logs, or share it.</div>
     <div id="tunnel-warn" class="banner-warn" style="display:none;"></div>
+    <div id="gate-pending-box" style="display:none;flex-direction:column;gap:8px;"></div>
     <div class="grid6" id="kpi-strip"></div>
   </header>
 
@@ -234,6 +238,7 @@
         <label class="fld">Tunnel Mode
           <select id="setup-provider">
             <option value="ngrok">ngrok Public HTTPS (Web AIs)</option>
+            <option value="cloudflared">Cloudflare Quick Tunnel (Free, No Account)</option>
             <option value="none">Local-Only (0 Internet Exposure)</option>
           </select>
         </label>
@@ -270,11 +275,12 @@
 
 <script>
 const H = ['http', '://'].join('');
+const ADMIN_SECRET = document.querySelector('meta[name="umbrella-admin"]')?.getAttribute('content') || '';
 const st = {
   state: { daemonRssMb: 0, totalBytesOut: 0, totalReads: 0, totalWrites: 0, totalLinesAdded: 0, totalLinesRemoved: 0, blockedCount: 0, sessions: [], events: [], files: [], tools: [], checkpoints: [] },
   procs: [],
-  gate: { turboMode: true, pending: [] },
-  cfg: { localUrl: '', publicUrl: '', authToken: '', tunnelError: '', tunnelProvider: 'ngrok', ngrokDomain: '', isStaticDomain: false, allowedRoot: '', allowedRoots: [] },
+  gate: { turboMode: false, pending: [] },
+  cfg: { localUrl: '', publicUrl: '', authToken: '', allowQueryToken: true, tunnelError: '', tunnelProvider: 'ngrok', ngrokDomain: '', isStaticDomain: false, allowedRoot: '', allowedRoots: [] },
   handoff: { updatedAt: null, workspaces: {} },
   detectedTools: [],
   clientFilter: 'all',
@@ -311,7 +317,9 @@ async function copyText(val, label) {
 }
 
 async function post(url, body = {}) {
-  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const headers = { 'Content-Type': 'application/json' };
+  if (ADMIN_SECRET) headers['X-Umbrella-Admin'] = ADMIN_SECRET;
+  const r = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
   return r.json();
 }
 
@@ -385,10 +393,41 @@ function applyCfg(cfg) {
   const rootInp = document.getElementById('setup-root');
   if (rootInp && document.activeElement !== rootInp) rootInp.value = (st.cfg.allowedRoots && st.cfg.allowedRoots.length) ? st.cfg.allowedRoots.join(', ') : (st.cfg.allowedRoot || '');
   const provInp = document.getElementById('setup-provider');
-  if (provInp && document.activeElement !== provInp) provInp.value = st.cfg.tunnelProvider === 'none' ? 'none' : 'ngrok';
+  if (provInp && document.activeElement !== provInp) provInp.value = ['ngrok', 'cloudflared', 'none'].includes(st.cfg.tunnelProvider) ? st.cfg.tunnelProvider : 'ngrok';
   const domInp = document.getElementById('setup-ngrok-domain');
   if (domInp && document.activeElement !== domInp) domInp.value = st.cfg.ngrokDomain || '';
   document.getElementById('cli-json-preview').textContent = buildCliSnippet();
+  renderGate();
+}
+
+function renderGate() {
+  const btn = document.getElementById('gate-mode-btn');
+  if (btn) {
+    if (st.gate.turboMode) {
+      btn.className = 'warn';
+      btn.textContent = 'Turbo: ON (Full Shell · Click to Lock)';
+    } else {
+      btn.className = 'ok';
+      btn.textContent = 'Safety Gate: ON (Click for Turbo)';
+    }
+  }
+  const box = document.getElementById('gate-pending-box');
+  if (!box) return;
+  const pending = st.gate.pending || [];
+  if (!pending.length) {
+    box.style.display = 'none';
+    box.innerHTML = '';
+    return;
+  }
+  box.style.display = 'flex';
+  box.innerHTML = pending.map((p) =>
+    '<div class="banner-warn row" style="border-color:rgba(244,63,94,0.55);background:rgba(244,63,94,0.12);color:#fecdd3;">' +
+    '<div style="min-width:0;flex:1;"><strong>Approval Needed (' + esc(p.risk || 'HIGH') + '):</strong> ' +
+    '<span class="mono">' + esc(p.client) + '</span> wants <code class="mono">' + esc(p.tool) + '</code> in <code class="mono">' + esc(p.workspace) + '</code> -> <code class="mono">' + esc(p.target) + '</code>' +
+    (p.note ? ' <span class="muted">(' + esc(p.note) + ')</span>' : '') + '</div>' +
+    '<div class="flex"><button class="ok" data-act="approve-gate" data-val="' + esc(p.id) + '">Approve</button>' +
+    '<button class="danger" data-act="reject-gate" data-val="' + esc(p.id) + '">Reject</button></div></div>'
+  ).join('');
 }
 
 function renderDetectedTools() {
@@ -442,7 +481,7 @@ function renderAll() {
 
   const avgMs = s.events.length ? Math.round(s.events.reduce((a, b) => a + (b.ms || 0), 0) / s.events.length) : 0;
   document.getElementById('kpi-strip').innerHTML = [
-    ['Daemon RAM', s.daemonRssMb + ' MB', 'RSS live · 0 MB when OFF'],
+    ['Daemon RAM', s.daemonRssMb + ' MB', 'RSS live · stops cleanly'],
     ['Child PIDs', st.procs.length + ' running', 'Auto-killed on stop'],
     ['Data Returned', fmtKb(s.totalBytesOut), fmtTok(s.totalBytesOut)],
     ['Files R / W', s.totalReads + 'R / ' + s.totalWrites + 'W', '+' + s.totalLinesAdded + ' / -' + s.totalLinesRemoved + ' lines'],
@@ -574,7 +613,23 @@ document.addEventListener('click', async (ev) => {
   const act = btn.dataset.act;
   const val = btn.dataset.val;
   if (act === 'copy-gem') copyText(st.cfg.publicUrl || st.cfg.localUrl, 'Copied MCP endpoint for Gemini Web');
-  else if (act === 'copy-claude') copyText((st.cfg.publicUrl || st.cfg.localUrl) + '?access_token=' + st.cfg.authToken, 'Copied URL + token for Claude/ChatGPT');
+  else if (act === 'copy-claude') {
+    if (st.cfg.allowQueryToken === false) {
+      copyText(st.cfg.publicUrl || st.cfg.localUrl, 'Query tokens disabled — copied clean URL (use OAuth or Bearer header)');
+    } else {
+      copyText((st.cfg.publicUrl || st.cfg.localUrl) + '?access_token=' + st.cfg.authToken, 'Copied URL+Token — treat like your PC password, never share!');
+      const uw = document.getElementById('token-url-warn');
+      if (uw) uw.style.display = 'block';
+    }
+  }
+  else if (act === 'toggle-turbo') {
+    const r = await post('/api/toggle-turbo');
+    st.gate.turboMode = Boolean(r.turboMode);
+    renderGate();
+    toast(st.gate.turboMode ? 'Turbo Mode ON — full shell access active' : 'Safety Gate ON — shell/deletes need approval');
+  }
+  else if (act === 'approve-gate') { await post('/api/approve', { id: val }); toast('Approved action'); }
+  else if (act === 'reject-gate') { await post('/api/reject', { id: val }); toast('Rejected action'); }
   else if (act === 'copy-token') copyText(st.cfg.authToken, 'Copied auth token');
   else if (act === 'copy-cli-json') copyText(buildCliSnippet(), 'Copied mcpServers JSON for CLI/Cursor');
   else if (act === 'copy-prompt') copyText(buildCompanionPrompt(), 'Copied Companion Prompt (paste into Gem / Project instructions)');
@@ -625,10 +680,11 @@ document.addEventListener('click', async (ev) => {
 const es = new EventSource('/events');
 es.addEventListener('state', (e) => { st.state = JSON.parse(e.data); renderAll(); });
 es.addEventListener('procs', (e) => { st.procs = JSON.parse(e.data); renderAll(); });
-es.addEventListener('gate', (e) => { st.gate = JSON.parse(e.data); renderAll(); });
+es.addEventListener('gate', (e) => { st.gate = JSON.parse(e.data); renderGate(); });
 es.addEventListener('config', (e) => { applyCfg(JSON.parse(e.data)); });
 es.addEventListener('handoff', (e) => { st.handoff = JSON.parse(e.data); renderHandoff(); });
 loadInitial();
+renderGate();
 renderAll();
 </script>
 </body>

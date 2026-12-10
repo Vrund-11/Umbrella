@@ -8,6 +8,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $stateDir = Join-Path $root '.localbridge'
 $pidFile = Join-Path $stateDir 'daemon.pid'
+$adminTokenFile = Join-Path $stateDir 'admin.token'
 $trayPidFile = Join-Path $stateDir 'tray.pid'
 $uiProfileDir = Join-Path $stateDir 'ui-profile'
 $envFile = Join-Path $root '.env'
@@ -59,7 +60,12 @@ function Get-RunningTrayPid {
 
 function Stop-AllBridge {
   $port = Get-ConfigPort
-  try { Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/stop-daemon" -Method POST -TimeoutSec 2 | Out-Null } catch {}
+  $headers = @{}
+  if (Test-Path -LiteralPath $adminTokenFile) {
+    $tok = (Get-Content -LiteralPath $adminTokenFile -Raw -ErrorAction SilentlyContinue).Trim()
+    if ($tok) { $headers['X-Umbrella-Admin'] = $tok }
+  }
+  try { Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/stop-daemon" -Method POST -Headers $headers -TimeoutSec 2 | Out-Null } catch {}
   Start-Sleep -Milliseconds 350
   $dpid = Get-RunningDaemonPid
   if ($dpid) {
@@ -107,7 +113,7 @@ function Show-Tray {
 
   $menu = New-Object System.Windows.Forms.ContextMenuStrip
 
-  $openUi = $menu.Items.Add("Open Umbrella Observatory (http://127.0.0.1:$port/ui)")
+  $openUi = $menu.Items.Add("Open Umbrella Dashboard (http://127.0.0.1:$port/ui)")
   $openUi.Add_Click({ Open-ObservatoryApp $port })
 
   $copyGem = $menu.Items.Add("Copy MCP URL (Gemini Web)")
@@ -126,7 +132,7 @@ function Show-Tray {
       $cfg = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/config" -TimeoutSec 2
       $u = if ($cfg.publicUrl) { $cfg.publicUrl } else { $cfg.localUrl }
       [System.Windows.Forms.Clipboard]::SetText("$u?access_token=$($cfg.authToken)")
-      $tray.ShowBalloonTip(1800, "Umbrella", "Copied URL + Token", [System.Windows.Forms.ToolTipIcon]::Info)
+      $tray.ShowBalloonTip(2400, "Umbrella", "Copied URL + Token (Treat like your PC password - never share!)", [System.Windows.Forms.ToolTipIcon]::Warning)
     } catch {}
   })
 

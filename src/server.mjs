@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { exec, execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -10,6 +10,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { extractAuthToken, McpOAuthHandler, validateToken } from './auth.mjs';
 import {
+  ADMIN_TOKEN_PATH,
   AUTH_STATE_PATH,
   expandUserPath,
   loadConfig,
@@ -96,7 +97,7 @@ function startIpv4ConnectProxy() {
 }
 
 async function detectLocalCliTools() {
-  const candidates = ['gemini', 'claude', 'codex', 'git', 'code', 'node'];
+  const candidates = ['gemini', 'claude', 'codex', 'git', 'code', 'node', 'cloudflared', 'tailscale'];
   const finder = process.platform === 'win32' ? 'where.exe' : 'which';
   const results = await Promise.all(candidates.map(async (name) => {
     try {
@@ -110,10 +111,54 @@ async function detectLocalCliTools() {
   return results;
 }
 
+function startCloudflaredTunnel(port) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let output = '';
+    const child = spawn('cloudflared', ['tunnel', '--url', 'http://127.0.0.1:' + port, '--no-autoupdate'], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    const closeChild = async () => {
+      if (!child.pid) return;
+      if (process.platform === 'win32') {
+        await new Promise((r) => exec('taskkill /PID ' + child.pid + ' /T /F', () => r()));
+      } else {
+        try { child.kill('SIGTERM'); } catch {}
+      }
+    };
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(res);
+    };
+    const onData = (chunk) => {
+      output += chunk.toString('utf8');
+      const m = output.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
+      if (m) finish({ url: m[0], error: '', close: closeChild });
+    };
+    child.stdout?.on('data', onData);
+    child.stderr?.on('data', onData);
+    child.on('error', (err) => finish({
+      url: '',
+      error: err.code === 'ENOENT' ? 'cloudflared not found (install Cloudflare Tunnel or switch to ngrok/none)' : err.message
+    }));
+    child.on('exit', (code) => {
+      if (!settled) finish({ url: '', error: 'cloudflared exited (' + (code ?? 1) + ') before assigning URL' });
+    });
+    const timer = setTimeout(async () => {
+      await closeChild();
+      finish({ url: '', error: 'cloudflared tunnel timed out waiting for trycloudflare.com URL' });
+    }, 25000);
+  });
+}
+
 async function startTunnel(config) {
   if (config.tunnelProvider === 'none') return { url: '', error: '' };
+  if (config.tunnelProvider === 'cloudflared') return startCloudflaredTunnel(config.port);
   if (!config.ngrokAuthtoken) {
-    return { url: '', error: 'NGROK_AUTHTOKEN not set (open Setup Wizard below to add your free token for public HTTPS URL)' };
+    return { url: '', error: 'NGROK_AUTHTOKEN not set (open Setup Wizard below or switch to cloudflared / local-only)' };
   }
   const proxy = await startIpv4ConnectProxy();
   const prevProxy = process.env.HTTPS_PROXY;
@@ -143,13 +188,17 @@ async function startTunnel(config) {
 export async function startServer(overrideConfig = null) {
   const config = overrideConfig ? { ...overrideConfig } : loadConfig();
   if (config.isStaticDomain === undefined) config.isStaticDomain = Boolean(config.ngrokDomain);
+  if (config.allowQueryToken === undefined) config.allowQueryToken = true;
+  if (config.allowSensitiveFiles === undefined) config.allowSensitiveFiles = false;
+  const adminSecret = 'adm_' + crypto.randomBytes(24).toString('hex');
   const workspace = new WorkspaceManager(config.allowedRoots || config.allowedRoot);
   const telemetry = new TelemetryHub();
   const processes = new ProcessManager(telemetry);
-  const gate = new ApprovalGate(telemetry, config.turboMode);
+  const gate = new ApprovalGate(telemetry, Boolean(config.turboMode));
   const oauth = new McpOAuthHandler(config.authToken, overrideConfig ? null : AUTH_STATE_PATH);
   const mcpSessions = new Map();
 
+  let actualPort = config.port;
   let tunnel = { url: '', error: '', close: null, status: config.tunnelProvider === 'none' ? 'disabled' : 'connecting' };
   let shuttingDown = false;
 
@@ -160,6 +209,8 @@ export async function startServer(overrideConfig = null) {
       localUrl: 'http://127.0.0.1:' + port + '/mcp',
       publicUrl: tunnel.url ? tunnel.url + '/mcp' : '',
       authToken: config.authToken,
+      allowQueryToken: Boolean(config.allowQueryToken),
+      allowSensitiveFiles: Boolean(config.allowSensitiveFiles),
       tunnelError: tunnel.error,
       tunnelStatus: tunnel.status,
       tunnelProvider: config.tunnelProvider,
@@ -211,6 +262,7 @@ export async function startServer(overrideConfig = null) {
     await new Promise((r) => server.close(() => r()));
     if (overrideConfig === null) {
       try { if (fs.existsSync(PID_PATH)) fs.unlinkSync(PID_PATH); } catch {}
+      try { if (fs.existsSync(ADMIN_TOKEN_PATH)) fs.unlinkSync(ADMIN_TOKEN_PATH); } catch {}
     }
   };
 
@@ -225,6 +277,7 @@ export async function startServer(overrideConfig = null) {
 
     registerTools(mcpServer, {
       config, workspace, telemetry, processes, gate,
+      getServerPort: () => actualPort,
       getSessionId: () => sessionId,
       getClientLabel: () => telemetry.sessions.get(sessionId)?.displayName || clientLabel
     });
@@ -267,7 +320,7 @@ export async function startServer(overrideConfig = null) {
       if (url.pathname === '/' || url.pathname === '/ui') {
         if (!isLocalOnlyRequest(req)) { res.writeHead(403); res.end('Forbidden'); return; }
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-        res.end(renderObservatoryHtml());
+        res.end(renderObservatoryHtml(adminSecret));
         return;
       }
       if (url.pathname === '/events') {
@@ -295,6 +348,10 @@ export async function startServer(overrideConfig = null) {
           return sendJson(res, 200, { allowedRoot: workspace.allowedRoot, allowedRoots: workspace.allowedRoots, workspaces: workspace.listWorkspaces() });
         }
 
+        if (req.method !== 'GET' && !validateToken(req.headers['x-umbrella-admin'], adminSecret)) {
+          return sendJson(res, 403, { ok: false, error: 'Missing or invalid X-Umbrella-Admin header' });
+        }
+
         const body = req.method === 'POST' ? (await readJsonBody(req)) || {} : {};
 
         if (url.pathname === '/api/setup' && req.method === 'POST') {
@@ -310,9 +367,18 @@ export async function startServer(overrideConfig = null) {
             updates.ALLOWED_ROOTS = workspace.allowedRoots.join(',');
             updates.ALLOWED_ROOT = workspace.allowedRoot;
           }
-          if (typeof body.tunnelProvider === 'string' && ['ngrok', 'none'].includes(body.tunnelProvider.toLowerCase())) {
+          if (typeof body.tunnelProvider === 'string' && ['ngrok', 'cloudflared', 'none'].includes(body.tunnelProvider.toLowerCase())) {
             config.tunnelProvider = body.tunnelProvider.toLowerCase();
             updates.TUNNEL_PROVIDER = config.tunnelProvider;
+          }
+          if (typeof body.allowQueryToken === 'boolean') {
+            config.allowQueryToken = body.allowQueryToken;
+            updates.ALLOW_QUERY_TOKEN = String(config.allowQueryToken);
+          }
+          if (typeof body.turboMode === 'boolean') {
+            gate.setTurboMode(body.turboMode);
+            config.turboMode = gate.turboMode;
+            updates.TURBO_MODE = String(gate.turboMode);
           }
           if (typeof body.ngrokAuthtoken === 'string') {
             config.ngrokAuthtoken = body.ngrokAuthtoken.trim();
@@ -353,6 +419,8 @@ export async function startServer(overrideConfig = null) {
 
         if (url.pathname === '/api/toggle-turbo') {
           gate.setTurboMode(!gate.turboMode);
+          config.turboMode = gate.turboMode;
+          if (overrideConfig === null) writeEnvUpdates({ TURBO_MODE: String(gate.turboMode) });
           return sendJson(res, 200, { turboMode: gate.turboMode });
         }
         if (url.pathname === '/api/undo') {
@@ -400,7 +468,7 @@ export async function startServer(overrideConfig = null) {
 
       if (url.pathname !== '/mcp') { res.writeHead(404); res.end('Not Found'); return; }
 
-      const token = extractAuthToken(req.headers, url);
+      const token = extractAuthToken(req.headers, url, { allowQueryToken: config.allowQueryToken !== false });
       if (!validateToken(token, config.authToken)) {
         const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
         const host = String(req.headers['x-forwarded-host'] || req.headers.host || '127.0.0.1').split(',')[0].trim();
@@ -448,17 +516,18 @@ export async function startServer(overrideConfig = null) {
     server.listen(config.port, '127.0.0.1', () => resolve());
   });
   const addr = server.address();
-  const actualPort = typeof addr === 'object' && addr ? addr.port : config.port;
+  actualPort = typeof addr === 'object' && addr ? addr.port : config.port;
   if (overrideConfig === null) {
     fs.mkdirSync(STATE_DIR, { recursive: true });
     fs.writeFileSync(PID_PATH, String(process.pid), 'utf8');
+    fs.writeFileSync(ADMIN_TOKEN_PATH, adminSecret, { encoding: 'utf8', mode: 0o600 });
   }
 
   if (config.tunnelProvider !== 'none') {
     connectTunnelAsync(actualPort);
   }
 
-  return { server, port: actualPort, config, workspace, telemetry, processes, gate, get tunnel() { return tunnel; }, shutdown };
+  return { server, port: actualPort, adminSecret, config, workspace, telemetry, processes, gate, get tunnel() { return tunnel; }, shutdown };
 }
 
 const isEntrypoint = process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href.toLowerCase() === import.meta.url.toLowerCase();

@@ -1,12 +1,10 @@
 import crypto from 'node:crypto';
 
-const RISKY_CMD_RX = /(rm\s+-rf|del\s+\/[sqf]|rmdir\s+\/s|git\s+reset\s+--hard|git\s+clean\s+-fd|prisma\s+migrate\s+reset|drop\s+table|format\s+)/i;
-
-/** Manages Turbo Mode vs interactive Approval Gate for destructive operations. */
+/** Manages Turbo Mode vs interactive Approval Gate for shell execution & file deletions. */
 export class ApprovalGate {
-  constructor(telemetry, initialTurbo = true) {
+  constructor(telemetry, initialTurbo = false) {
     this.telemetry = telemetry;
-    this.turboMode = initialTurbo;
+    this.turboMode = Boolean(initialTurbo);
     this.pending = new Map();
   }
 
@@ -18,11 +16,9 @@ export class ApprovalGate {
     this.telemetry.broadcast('gate', this.snapshot());
   }
 
-  needsApproval(tool, targetSummary = '') {
+  needsApproval(tool) {
     if (this.turboMode) return false;
-    if (tool === 'delete_file' || tool === 'delete_directory') return true;
-    if (tool === 'run_command' && RISKY_CMD_RX.test(targetSummary)) return true;
-    return false;
+    return tool === 'delete_file' || tool === 'delete_directory' || tool === 'run_command' || tool === 'start_process';
   }
 
   requestApproval({ client, workspace, tool, target, note, risk = 'MEDIUM' }) {

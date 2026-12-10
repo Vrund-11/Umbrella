@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import {
+  ADMIN_TOKEN_PATH,
   DAEMON_ROOT,
   loadConfig,
   PID_PATH,
@@ -18,10 +19,10 @@ import {
 const cmd = (process.argv[2] || 'start').toLowerCase();
 const flags = new Set(process.argv.slice(3));
 
-function localRequest(port, reqPath, method = 'GET') {
+function localRequest(port, reqPath, method = 'GET', extraHeaders = {}) {
   return new Promise((resolve) => {
     const req = http.request(
-      { hostname: '127.0.0.1', port, path: reqPath, method, agent: false, timeout: 1200 },
+      { hostname: '127.0.0.1', port, path: reqPath, method, headers: extraHeaders, agent: false, timeout: 1200 },
       (res) => {
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
@@ -99,7 +100,13 @@ function openObservatory(port) {
 }
 
 async function stopAll(port) {
-  await localRequest(port, '/api/stop-daemon', 'POST');
+  let adminHeaders = {};
+  try {
+    if (fs.existsSync(ADMIN_TOKEN_PATH)) {
+      adminHeaders = { 'X-Umbrella-Admin': fs.readFileSync(ADMIN_TOKEN_PATH, 'utf8').trim() };
+    }
+  } catch {}
+  await localRequest(port, '/api/stop-daemon', 'POST', adminHeaders);
   await new Promise((r) => setTimeout(r, 350));
   const dpid = readPid(PID_PATH);
   if (dpid) {
@@ -187,24 +194,33 @@ if (cmd === 'shortcut') {
 
 if (cmd === 'setup') {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  console.log('\nUmbrella (LocalBridge OS) - Quick Setup\n');
+  console.log('\nUmbrella (LocalBridge) - Quick Setup\n');
   const currentRoots = (cfg.allowedRoots || [cfg.allowedRoot]).join(', ');
   const rootAns = await rl.question('Root project folders (comma-separated) [' + currentRoots + ']: ');
-  const tokenAns = await rl.question('ngrok Authtoken (blank for local-only mode) [' + (cfg.ngrokAuthtoken ? '***set***' : 'none') + ']: ');
-  const domainAns = await rl.question('Free static ngrok domain (optional, prevents URL resets) [' + (cfg.ngrokDomain || 'ephemeral') + ']: ');
+  const provAns = await rl.question('Tunnel provider (ngrok / cloudflared / none) [' + (cfg.tunnelProvider || 'ngrok') + ']: ');
+  const chosenProv = (provAns.trim() || cfg.tunnelProvider || 'ngrok').toLowerCase();
+  const tokenAns = chosenProv === 'ngrok'
+    ? await rl.question('ngrok Authtoken (blank to keep/skip) [' + (cfg.ngrokAuthtoken ? '***set***' : 'none') + ']: ')
+    : '';
+  const domainAns = chosenProv === 'ngrok'
+    ? await rl.question('Free static ngrok domain (optional, prevents URL resets) [' + (cfg.ngrokDomain || 'ephemeral') + ']: ')
+    : '';
   rl.close();
   const updates = {};
   if (rootAns.trim()) {
     updates.ALLOWED_ROOTS = rootAns.trim();
     updates.ALLOWED_ROOT = rootAns.split(/[;,]/)[0].trim();
   }
+  if (provAns.trim() && ['ngrok', 'cloudflared', 'none'].includes(chosenProv)) {
+    updates.TUNNEL_PROVIDER = chosenProv;
+  }
   if (tokenAns.trim()) {
     updates.NGROK_AUTHTOKEN = tokenAns.trim();
-    updates.TUNNEL_PROVIDER = 'ngrok';
+    if (!updates.TUNNEL_PROVIDER) updates.TUNNEL_PROVIDER = 'ngrok';
   }
   if (domainAns.trim()) updates.NGROK_DOMAIN = domainAns.trim();
   if (Object.keys(updates).length) writeEnvUpdates(updates);
-  console.log('Saved .env configuration. Run "npm start" to launch Observatory.');
+  console.log('Saved .env configuration. Run "npm start" to launch Dashboard.');
   process.exit(0);
 }
 

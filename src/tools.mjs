@@ -10,7 +10,6 @@ import { WorkspaceSecurityError } from './workspace.mjs';
 
 const execFileAsync = promisify(execFile);
 const SKIP_DIRS = new Set(['node_modules', '.git', '.next', 'dist', 'build', '.turbo', '.cache']);
-const AGY_FAST_CLI = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'agy-fast', 'dist', 'mcp-server.mjs');
 
 function globToRegex(pattern) {
   const escRx = new RegExp('[.+^' + String.fromCharCode(36) + '{}|[\\]\\\\]', 'g');
@@ -104,7 +103,8 @@ export function saveHandoffEntry(wsName, entry) {
 }
 
 export function registerTools(server, ctx) {
-  const { config, workspace, telemetry, processes, gate, getSessionId, getClientLabel } = ctx;
+  const { config, workspace, telemetry, processes, gate, getServerPort, getSessionId, getClientLabel } = ctx;
+  const agyFastCli = config.agyFastPath || process.env.AGY_FAST_PATH || path.join(os.homedir(), '.gemini', 'config', 'plugins', 'agy-fast', 'dist', 'mcp-server.mjs');
 
   const READ_ONLY_TOOLS = new Set([
     'list_workspaces', 'use_workspace', 'get_workspace_info', 'report_progress',
@@ -264,6 +264,9 @@ export function registerTools(server, ctx) {
 
   function readFileSlice({ wsName, relPath, startLine, endLine, clientLabel }) {
     const resolved = workspace.resolvePath(wsName, relPath);
+    if (!config.allowSensitiveFiles && workspace.isSensitive(resolved.relPath)) {
+      throw new WorkspaceSecurityError('Blocked reading sensitive file: ' + resolved.relPath);
+    }
     const stat = fs.statSync(resolved.absPath);
     if (stat.size > config.maxFileBytes) throw new Error('File exceeds ' + config.maxFileBytes + ' bytes');
     const raw = fs.readFileSync(resolved.absPath, 'utf8');
@@ -320,6 +323,9 @@ export function registerTools(server, ctx) {
 
   async function mutateWithUndo({ wsName, relPath, clientLabel, sessionId, tool, note, computeNew }) {
     const resolved = workspace.resolvePath(wsName, relPath);
+    if (!config.allowSensitiveFiles && workspace.isSensitive(resolved.relPath)) {
+      throw new WorkspaceSecurityError('Blocked modifying sensitive file: ' + resolved.relPath);
+    }
     const lockKey = resolved.workspace + '/' + resolved.relPath.toLowerCase();
     return workspace.withWriteLock(lockKey, clientLabel, async () => {
       if (gate.needsApproval(tool, resolved.relPath)) {
@@ -416,7 +422,7 @@ export function registerTools(server, ctx) {
     inputSchema: { workspace: z.string().optional(), pattern: z.string().optional(), subpath: z.string().optional(), maxResults: z.number().int().max(500).optional(), note: z.string().optional() }
   }, (args) => runObserved('glob_files', args, (w) => (w || '?') + ':' + (args.pattern || '**/*'), async ({ wsName }) => {
     const resolved = workspace.resolvePath(wsName, args.subpath || '.');
-    const files = walkFiles(resolved.absPath, resolved.root, 2500);
+    const files = walkFiles(resolved.absPath, resolved.root, 2500).filter((f) => config.allowSensitiveFiles || !workspace.isSensitive(f.rel));
     const rx = args.pattern && args.pattern !== '**/*' ? globToRegex(args.pattern) : null;
     const matched = (rx ? files.filter((f) => rx.test(f.rel)) : files).slice(0, args.maxResults || 200).map((f) => f.rel);
     return { result: textResult({ workspace: resolved.workspace, count: matched.length, files: matched }) };
@@ -589,6 +595,10 @@ export function registerTools(server, ctx) {
     inputSchema: { workspace: z.string().optional(), command: z.string(), note: z.string().optional() }
   }, (args) => runObserved('start_process', args, (w) => (w || '?') + ': ' + args.command, async ({ wsName, clientLabel }) => {
     const ws = workspace.resolveWorkspaceRoot(wsName);
+    if (gate.needsApproval('start_process', args.command)) {
+      const ok = await gate.requestApproval({ client: clientLabel, workspace: ws.name, tool: 'start_process', target: args.command, note: args.note, risk: 'HIGH' });
+      if (!ok) return { blocked: true, result: errorResult('User rejected background command: ' + args.command) };
+    }
     const proc = processes.startManaged({ cwd: ws.root, workspace: ws.name, command: args.command, clientLabel });
     return { result: textResult(proc) };
   }));
@@ -633,8 +643,14 @@ export function registerTools(server, ctx) {
     inputSchema: { url: z.string(), method: z.string().optional(), headers: z.record(z.string()).optional(), body: z.string().optional(), note: z.string().optional() }
   }, (args) => runObserved('http_request', args, args.url, async () => {
     const parsed = new URL(args.url);
-    if (!['localhost', '127.0.0.1', '::1'].includes(parsed.hostname)) {
+    const host = parsed.hostname.toLowerCase();
+    const isLoopback = ['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'].includes(host) || /^127\./.test(host);
+    if (!isLoopback) {
       throw new WorkspaceSecurityError('http_request only allows localhost/127.0.0.1 (got ' + parsed.hostname + ')');
+    }
+    const targetPort = Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80));
+    if (getServerPort && targetPort === Number(getServerPort())) {
+      throw new WorkspaceSecurityError('http_request cannot target the Umbrella control server itself');
     }
     const resp = await fetch(parsed, { method: args.method || 'GET', headers: args.headers, body: args.body });
     const text = (await resp.text()).slice(0, 65536);
@@ -677,16 +693,17 @@ export function registerTools(server, ctx) {
     return { result: textResult(cur) };
   }));
 
-  server.registerTool('agy_fast', {
-    title: 'agy-fast Batched CLI',
-    description: 'Run batched search, outline, slice, or check via local agy-fast CLI inside a workspace.',
-    inputSchema: { workspace: z.string().optional(), cliArgs: z.array(z.string()).describe('CLI arguments e.g. ["search","--text","auth"]'), note: z.string().optional() }
-  }, (args) => runObserved('agy_fast', args, (w) => (w || '?') + ': ' + args.cliArgs.join(' '), async ({ wsName }) => {
-    if (!fs.existsSync(AGY_FAST_CLI)) throw new Error('agy-fast CLI not found at ' + AGY_FAST_CLI);
-    const ws = workspace.resolveWorkspaceRoot(wsName);
-    const { stdout, stderr } = await execFileAsync(process.execPath, [AGY_FAST_CLI, '--cli', ...args.cliArgs], {
-      cwd: ws.root, windowsHide: true, maxBuffer: 512 * 1024
-    });
-    return { result: textResult((stdout || stderr || '').trim()) };
-  }));
+  if (fs.existsSync(agyFastCli)) {
+    server.registerTool('agy_fast', {
+      title: 'agy-fast Batched CLI',
+      description: 'Run batched search, outline, slice, or check via local agy-fast CLI inside a workspace.',
+      inputSchema: { workspace: z.string().optional(), cliArgs: z.array(z.string()).describe('CLI arguments e.g. ["search","--text","auth"]'), note: z.string().optional() }
+    }, (args) => runObserved('agy_fast', args, (w) => (w || '?') + ': ' + args.cliArgs.join(' '), async ({ wsName }) => {
+      const ws = workspace.resolveWorkspaceRoot(wsName);
+      const { stdout, stderr } = await execFileAsync(process.execPath, [agyFastCli, '--cli', ...args.cliArgs], {
+        cwd: ws.root, windowsHide: true, maxBuffer: 512 * 1024
+      });
+      return { result: textResult((stdout || stderr || '').trim()) };
+    }));
+  }
 }

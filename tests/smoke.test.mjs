@@ -81,7 +81,8 @@ test('Umbrella full flow: UI JS syntax, localhost-only /api/setup guard, multi-r
     const uiOk = await fetch(baseUrl + '/ui');
     assert.equal(uiOk.status, 200);
     const uiHtml = await uiOk.text();
-    assert.ok(uiHtml.includes('Forensic Mission Observatory'));
+    assert.ok(uiHtml.includes('Umbrella'));
+    assert.ok(uiHtml.includes(ctx.adminSecret));
     const scriptMatch = uiHtml.match(/<script>([\s\S]*?)<\/script>/);
     assert.ok(scriptMatch, 'UI must contain inline script');
     new vm.Script(scriptMatch[1]);
@@ -111,7 +112,7 @@ test('Umbrella full flow: UI JS syntax, localhost-only /api/setup guard, multi-r
 
     const setupOk = await fetch(baseUrl + '/api/setup', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Umbrella-Admin': ctx.adminSecret },
       body: JSON.stringify({ allowedRoots: tmpRoot + ', ' + tmpRoot2, ngrokDomain: 'demo.ngrok-free.app', reconnectTunnel: false })
     });
     assert.equal(setupOk.status, 200);
@@ -202,7 +203,7 @@ test('Umbrella full flow: UI JS syntax, localhost-only /api/setup guard, multi-r
 
     const restoreRes = await fetch(baseUrl + '/api/checkpoint/restore', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Umbrella-Admin': ctx.adminSecret },
       body: JSON.stringify({ checkpointId: checkpoints[0].id })
     });
     assert.equal(restoreRes.status, 200);

@@ -6,14 +6,19 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DAEMON_ROOT = path.resolve(__dirname, '..');
-export const ENV_PATH = path.join(DAEMON_ROOT, '.env');
+const IS_LOCAL_CLONE = fs.existsSync(path.join(DAEMON_ROOT, '.git'));
+export const DATA_ROOT = process.env.UMBRELLA_HOME
+  ? path.resolve(process.env.UMBRELLA_HOME)
+  : (IS_LOCAL_CLONE ? DAEMON_ROOT : path.join(os.homedir(), '.umbrella'));
+export const ENV_PATH = path.join(DATA_ROOT, '.env');
 export const EXAMPLE_ENV_PATH = path.join(DAEMON_ROOT, '.env.example');
-export const STATE_DIR = path.join(DAEMON_ROOT, '.localbridge');
+export const STATE_DIR = path.join(DATA_ROOT, '.localbridge');
 export const AUDIT_LOG_PATH = path.join(STATE_DIR, 'logs', 'audit.jsonl');
 export const CONTEXT_DIR = path.join(STATE_DIR, 'context');
 export const HANDOFF_PATH = path.join(STATE_DIR, 'handoff.json');
 export const AUTH_STATE_PATH = path.join(STATE_DIR, 'auth-state.json');
 export const PID_PATH = path.join(STATE_DIR, 'daemon.pid');
+export const ADMIN_TOKEN_PATH = path.join(STATE_DIR, 'admin.token');
 export const TRAY_PID_PATH = path.join(STATE_DIR, 'tray.pid');
 export const UI_PROFILE_DIR = path.join(STATE_DIR, 'ui-profile');
 
@@ -22,7 +27,7 @@ export function getDefaultAllowedRoot() {
   const candidates = [
     path.join(home, 'OneDrive', 'Desktop'),
     path.join(home, 'Desktop'),
-    home
+    path.join(home, 'Projects')
   ];
   for (const dir of candidates) {
     try {
@@ -31,7 +36,9 @@ export function getDefaultAllowedRoot() {
       }
     } catch {}
   }
-  return path.resolve(process.cwd());
+  const safeFallback = path.join(home, 'umbrella-projects');
+  fs.mkdirSync(safeFallback, { recursive: true });
+  return path.resolve(safeFallback);
 }
 
 export function expandUserPath(input) {
@@ -97,7 +104,8 @@ export function loadConfig(envPath = ENV_PATH) {
   if (!fs.existsSync(envPath)) {
     const seed = fs.existsSync(EXAMPLE_ENV_PATH)
       ? fs.readFileSync(EXAMPLE_ENV_PATH, 'utf8')
-      : 'MCP_PORT=4317\nALLOWED_ROOTS=\nALLOWED_ROOT=\nMCP_AUTH_TOKEN=\nTUNNEL_PROVIDER=ngrok\nNGROK_AUTHTOKEN=\nNGROK_DOMAIN=\nTURBO_MODE=true\n';
+      : 'MCP_PORT=4317\nALLOWED_ROOTS=\nALLOWED_ROOT=\nMCP_AUTH_TOKEN=\nALLOW_QUERY_TOKEN=true\nALLOW_SENSITIVE_FILES=false\nTUNNEL_PROVIDER=ngrok\nNGROK_AUTHTOKEN=\nNGROK_DOMAIN=\nTURBO_MODE=false\n';
+    fs.mkdirSync(path.dirname(envPath), { recursive: true });
     fs.writeFileSync(envPath, seed, 'utf8');
   }
 
@@ -122,7 +130,10 @@ export function loadConfig(envPath = ENV_PATH) {
     ngrokAuthtoken: get('NGROK_AUTHTOKEN', ''),
     ngrokDomain,
     isStaticDomain: Boolean(ngrokDomain),
-    turboMode: get('TURBO_MODE', 'true').toLowerCase() !== 'false',
+    turboMode: get('TURBO_MODE', 'false').toLowerCase() === 'true',
+    allowQueryToken: get('ALLOW_QUERY_TOKEN', 'true').toLowerCase() !== 'false',
+    allowSensitiveFiles: get('ALLOW_SENSITIVE_FILES', 'false').toLowerCase() === 'true',
+    agyFastPath: get('AGY_FAST_PATH', ''),
     maxFileBytes: Number(get('MAX_FILE_BYTES', String(5 * 1024 * 1024))) || 5 * 1024 * 1024,
     commandTimeoutMs: Number(get('COMMAND_TIMEOUT_MS', '120000')) || 120000
   };
