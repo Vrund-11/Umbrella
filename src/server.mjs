@@ -13,6 +13,7 @@ import {
   AUTH_STATE_PATH,
   expandUserPath,
   loadConfig,
+  parseAllowedRoots,
   PID_PATH,
   STATE_DIR,
   writeEnvUpdates
@@ -142,7 +143,7 @@ async function startTunnel(config) {
 export async function startServer(overrideConfig = null) {
   const config = overrideConfig ? { ...overrideConfig } : loadConfig();
   if (config.isStaticDomain === undefined) config.isStaticDomain = Boolean(config.ngrokDomain);
-  const workspace = new WorkspaceManager(config.allowedRoot);
+  const workspace = new WorkspaceManager(config.allowedRoots || config.allowedRoot);
   const telemetry = new TelemetryHub();
   const processes = new ProcessManager(telemetry);
   const gate = new ApprovalGate(telemetry, config.turboMode);
@@ -167,6 +168,7 @@ export async function startServer(overrideConfig = null) {
       isStaticDomain: Boolean(config.ngrokDomain),
       turboMode: gate.turboMode,
       allowedRoot: workspace.allowedRoot,
+      allowedRoots: workspace.allowedRoots,
       workspacesCount: workspace.listWorkspaces().length,
       platform: process.platform
     };
@@ -218,7 +220,7 @@ export async function startServer(overrideConfig = null) {
     const mcpServer = new McpServer({
       name: 'Umbrella Multi-Workspace',
       version: '2.0.0',
-      description: 'Umbrella (LocalBridge OS) MCP daemon rooted at ' + workspace.allowedRoot
+      description: 'Umbrella (LocalBridge OS) MCP daemon rooted at ' + workspace.allowedRoots.join(', ')
     });
 
     registerTools(mcpServer, {
@@ -290,17 +292,22 @@ export async function startServer(overrideConfig = null) {
           return sendJson(res, 200, readHandoffStore());
         }
         if (url.pathname === '/api/workspaces' && req.method === 'GET') {
-          return sendJson(res, 200, { allowedRoot: workspace.allowedRoot, workspaces: workspace.listWorkspaces() });
+          return sendJson(res, 200, { allowedRoot: workspace.allowedRoot, allowedRoots: workspace.allowedRoots, workspaces: workspace.listWorkspaces() });
         }
 
         const body = req.method === 'POST' ? (await readJsonBody(req)) || {} : {};
 
         if (url.pathname === '/api/setup' && req.method === 'POST') {
           const updates = {};
-          if (typeof body.allowedRoot === 'string' && body.allowedRoot.trim()) {
-            const nextRoot = expandUserPath(body.allowedRoot);
-            workspace.setAllowedRoot(nextRoot);
+          const rawRoots = typeof body.allowedRoots === 'string' && body.allowedRoots.trim()
+            ? body.allowedRoots
+            : (Array.isArray(body.allowedRoots) && body.allowedRoots.length ? body.allowedRoots : body.allowedRoot);
+          if ((typeof rawRoots === 'string' && rawRoots.trim()) || (Array.isArray(rawRoots) && rawRoots.length)) {
+            const nextRoots = parseAllowedRoots(rawRoots);
+            workspace.setAllowedRoots(nextRoots);
+            config.allowedRoots = workspace.allowedRoots;
             config.allowedRoot = workspace.allowedRoot;
+            updates.ALLOWED_ROOTS = workspace.allowedRoots.join(',');
             updates.ALLOWED_ROOT = workspace.allowedRoot;
           }
           if (typeof body.tunnelProvider === 'string' && ['ngrok', 'none'].includes(body.tunnelProvider.toLowerCase())) {

@@ -228,8 +228,8 @@
         <span class="pill pill-static">Local-Only Lock Active</span>
       </div>
       <div class="grid2" style="grid-template-columns:1fr 1fr;gap:9px;">
-        <label class="fld">Root Projects Folder (ALLOWED_ROOT)
-          <input id="setup-root" type="text" placeholder="e.g. ~/Desktop or C:\Projects" />
+        <label class="fld">Root Project Folders (ALLOWED_ROOTS, comma-separated)
+          <input id="setup-root" type="text" placeholder="e.g. ~/Desktop, C:\Projects" />
         </label>
         <label class="fld">Tunnel Mode
           <select id="setup-provider">
@@ -274,7 +274,7 @@ const st = {
   state: { daemonRssMb: 0, totalBytesOut: 0, totalReads: 0, totalWrites: 0, totalLinesAdded: 0, totalLinesRemoved: 0, blockedCount: 0, sessions: [], events: [], files: [], tools: [], checkpoints: [] },
   procs: [],
   gate: { turboMode: true, pending: [] },
-  cfg: { localUrl: '', publicUrl: '', authToken: '', tunnelError: '', tunnelProvider: 'ngrok', ngrokDomain: '', isStaticDomain: false, allowedRoot: '' },
+  cfg: { localUrl: '', publicUrl: '', authToken: '', tunnelError: '', tunnelProvider: 'ngrok', ngrokDomain: '', isStaticDomain: false, allowedRoot: '', allowedRoots: [] },
   handoff: { updatedAt: null, workspaces: {} },
   detectedTools: [],
   clientFilter: 'all',
@@ -330,8 +330,9 @@ function buildCliSnippet() {
 
 function buildCompanionPrompt() {
   return 'You are connected to Umbrella (LocalBridge Multi-Workspace MCP).\n' +
-    'Call list_workspaces first when needed, and pass workspace + short note ("why I am doing this") on tool calls.\n' +
-    'Before major steps and after key findings, call report_progress(workspace, thought, saying, step, totalSteps) so the user can follow your live progress in the Observatory.';
+    'Call list_workspaces first when needed, and pass exact workspace + short note ("why") on tool calls.\n' +
+    'Prefer batch_read, batch_write, batch_edit, and agy_fast for multi-file operations (faster and fewer approval prompts than single-file or shell loops).\n' +
+    'Before major steps and after key findings, call report_progress(workspace, thought, saying, step, totalSteps) so the user can follow live progress in the Observatory.';
 }
 
 function buildHandoffMarkdown() {
@@ -342,14 +343,16 @@ function buildHandoffMarkdown() {
         (e.notes?.length ? '\nNotes:\n- ' + e.notes.join('\n- ') : '') +
         (e.todos?.length ? '\nNext Todos:\n- ' + e.todos.join('\n- ') : '')).join('\n\n')
     : 'No saved workspace handoff notes yet.';
-  return '# Umbrella Cross-AI Handoff Pack\nRoot: ' + (st.cfg.allowedRoot || '-') + '\n\n' + wsBlocks + (active ? '\n\n## Recent Live Activity\n' + active : '');
+  const rootsStr = (st.cfg.allowedRoots && st.cfg.allowedRoots.length) ? st.cfg.allowedRoots.join(', ') : (st.cfg.allowedRoot || '-');
+  return '# Umbrella Cross-AI Handoff Pack\nRoots: ' + rootsStr + '\n\n' + wsBlocks + (active ? '\n\n## Recent Live Activity\n' + active : '');
 }
 
 function applyCfg(cfg) {
   st.cfg = cfg;
   const ep = st.cfg.publicUrl || (st.cfg.tunnelStatus === 'connecting' ? 'Connecting tunnel... (' + st.cfg.localUrl + ')' : st.cfg.localUrl);
   document.getElementById('endpoint-pill').textContent = ep;
-  document.getElementById('root-subtitle').textContent = 'Root: ' + (st.cfg.allowedRoot || '-') + ' · ' + (st.cfg.workspacesCount ?? 0) + ' workspace(s)';
+  const rootsList = (st.cfg.allowedRoots && st.cfg.allowedRoots.length) ? st.cfg.allowedRoots : (st.cfg.allowedRoot ? [st.cfg.allowedRoot] : []);
+  document.getElementById('root-subtitle').textContent = 'Roots (' + rootsList.length + '): ' + (rootsList.join(', ') || '-') + ' · ' + (st.cfg.workspacesCount ?? 0) + ' workspace(s)';
 
   const badge = document.getElementById('domain-badge');
   const hint = document.getElementById('preset-domain-hint');
@@ -380,7 +383,7 @@ function applyCfg(cfg) {
   }
 
   const rootInp = document.getElementById('setup-root');
-  if (rootInp && document.activeElement !== rootInp) rootInp.value = st.cfg.allowedRoot || '';
+  if (rootInp && document.activeElement !== rootInp) rootInp.value = (st.cfg.allowedRoots && st.cfg.allowedRoots.length) ? st.cfg.allowedRoots.join(', ') : (st.cfg.allowedRoot || '');
   const provInp = document.getElementById('setup-provider');
   if (provInp && document.activeElement !== provInp) provInp.value = st.cfg.tunnelProvider === 'none' ? 'none' : 'ngrok';
   const domInp = document.getElementById('setup-ngrok-domain');
@@ -586,8 +589,10 @@ document.addEventListener('click', async (ev) => {
   else if (act === 'undo') { const r = await post('/api/undo', { undoId: val }); toast(r.ok ? 'Reverted ' + r.path : ('Undo failed: ' + r.error)); }
   else if (act === 'restore-cp') { const r = await post('/api/checkpoint/restore', { checkpointId: val }); toast(r.ok ? 'Restored ' + r.restored.length + ' file(s) from checkpoint' : ('Restore failed: ' + r.error)); }
   else if (act === 'save-setup') {
+    const rootsVal = document.getElementById('setup-root').value.trim();
     const payload = {
-      allowedRoot: document.getElementById('setup-root').value.trim(),
+      allowedRoot: rootsVal,
+      allowedRoots: rootsVal,
       tunnelProvider: document.getElementById('setup-provider').value,
       ngrokDomain: document.getElementById('setup-ngrok-domain').value.trim()
     };

@@ -108,7 +108,7 @@ export function registerTools(server, ctx) {
 
   const READ_ONLY_TOOLS = new Set([
     'list_workspaces', 'use_workspace', 'get_workspace_info', 'report_progress',
-    'read_file', 'glob_files', 'search_file',
+    'read_file', 'batch_read', 'glob_files', 'search_file',
     'git_status', 'git_branch', 'git_diff', 'git_log', 'git_show',
     'read_process_output', 'list_processes', 'get_project_context'
   ]);
@@ -127,22 +127,49 @@ export function registerTools(server, ctx) {
     return explicit || sess?.workspace || undefined;
   };
 
+  function inferObservedWorkspace(fallbackWs, args) {
+    if (args?.command) {
+      const hit = workspace.inferWorkspaceFromText(args.command);
+      if (hit) return hit;
+    }
+    if (args?.path && path.isAbsolute(args.path)) {
+      const hit = workspace.findWorkspaceForAbsPath(args.path);
+      if (hit) return hit.workspace;
+    }
+    const items = args?.files || args?.edits;
+    if (Array.isArray(items) && items.length > 0) {
+      const names = [...new Set(items.map((it) => {
+        if (it?.workspace) return it.workspace;
+        if (it?.path && path.isAbsolute(it.path)) return workspace.findWorkspaceForAbsPath(it.path)?.workspace;
+        return fallbackWs;
+      }).filter(Boolean))];
+      if (names.length === 1) return names[0];
+      if (names.length > 1) return names.join(', ');
+    }
+    if (!args?.workspace && (args?.thought || args?.saying)) {
+      const hit = workspace.inferWorkspaceFromText((args.thought || '') + ' ' + (args.saying || ''));
+      if (hit) return hit;
+    }
+    return fallbackWs;
+  }
+
   async function runObserved(toolName, args, whereFn, handler) {
     const start = Date.now();
     const sid = getSessionId();
     const clientLabel = getClientLabel();
-    const wsName = getWsName(args?.workspace);
-    const where = typeof whereFn === 'function' ? whereFn(wsName) : String(whereFn || '');
+    const rawWs = getWsName(args?.workspace);
+    const observedWs = inferObservedWorkspace(rawWs, args);
+    const where = typeof whereFn === 'function' ? whereFn(observedWs) : String(whereFn || '');
     const evId = telemetry.startToolCall({
       sessionId: sid,
       tool: toolName,
-      workspace: wsName,
+      workspace: observedWs,
       where,
       note: args?.note
     });
 
     try {
-      const outcome = await handler({ sid, clientLabel, wsName });
+      const outcome = await handler({ sid, clientLabel, wsName: rawWs, observedWs });
       const res = outcome?.result ?? textResult(outcome);
       const bytesOut = res._bytes ?? Buffer.byteLength(JSON.stringify(res.content), 'utf8');
       delete res._bytes;
@@ -172,18 +199,18 @@ export function registerTools(server, ctx) {
 
   server.registerTool('list_workspaces', {
     title: 'List Workspaces',
-    description: 'Discover all project folders available under the configured root directory.',
+    description: 'Discover all project folders available under configured ALLOWED_ROOTS directories.',
     inputSchema: { note: z.string().optional().describe('Short reason for this call') }
-  }, (args) => runObserved('list_workspaces', args, 'Workspace root', async () => {
+  }, (args) => runObserved('list_workspaces', args, 'Allowed roots', async () => {
     const list = workspace.listWorkspaces();
-    return { result: textResult({ allowedRoot: workspace.allowedRoot, count: list.length, workspaces: list }) };
+    return { result: textResult({ allowedRoot: workspace.allowedRoot, allowedRoots: workspace.allowedRoots, count: list.length, workspaces: list }) };
   }));
 
   server.registerTool('use_workspace', {
     title: 'Select Active Workspace',
     description: 'Set default workspace folder for this chat session (other tools can still override via workspace).',
     inputSchema: {
-      workspace: z.string().describe('Project folder name under root'),
+      workspace: z.string().describe('Project folder name under ALLOWED_ROOTS or full folder path'),
       note: z.string().optional()
     }
   }, (args) => runObserved('use_workspace', args, args.workspace, async ({ sid }) => {
@@ -235,6 +262,20 @@ export function registerTools(server, ctx) {
     return { result: textResult({ ok: true, recorded: args }), preview: [args.thought, args.saying].filter(Boolean).join('\n') };
   }));
 
+  function readFileSlice({ wsName, relPath, startLine, endLine, clientLabel }) {
+    const resolved = workspace.resolvePath(wsName, relPath);
+    const stat = fs.statSync(resolved.absPath);
+    if (stat.size > config.maxFileBytes) throw new Error('File exceeds ' + config.maxFileBytes + ' bytes');
+    const raw = fs.readFileSync(resolved.absPath, 'utf8');
+    const allLines = raw.split(/\r?\n/);
+    const start = Math.max(1, startLine || 1);
+    const end = Math.min(allLines.length, endLine || allLines.length);
+    const slice = allLines.slice(start - 1, end).map((l, idx) => (start + idx) + ': ' + l).join('\n');
+    const rangeTag = 'L' + start + '-L' + end;
+    telemetry.recordFileAccess({ workspace: resolved.workspace, relPath: resolved.relPath, mode: 'read', lines: rangeTag, clientLabel });
+    return { resolved, slice, rangeTag };
+  }
+
   server.registerTool('read_file', {
     title: 'Read File',
     description: 'Read a file (optionally bounded by 1-based startLine/endLine) inside any workspace.',
@@ -246,22 +287,41 @@ export function registerTools(server, ctx) {
       note: z.string().optional()
     }
   }, (args) => runObserved('read_file', args, (w) => (w || '?') + '/' + args.path, async ({ wsName, clientLabel }) => {
-    const resolved = workspace.resolvePath(wsName, args.path);
-    const stat = fs.statSync(resolved.absPath);
-    if (stat.size > config.maxFileBytes) throw new Error('File exceeds ' + config.maxFileBytes + ' bytes');
-    const raw = fs.readFileSync(resolved.absPath, 'utf8');
-    const allLines = raw.split(/\r?\n/);
-    const start = Math.max(1, args.startLine || 1);
-    const end = Math.min(allLines.length, args.endLine || allLines.length);
-    const slice = allLines.slice(start - 1, end).map((l, idx) => (start + idx) + ': ' + l).join('\n');
-    const rangeTag = 'L' + start + '-L' + end;
-    telemetry.recordFileAccess({ workspace: resolved.workspace, relPath: resolved.relPath, mode: 'read', lines: rangeTag, clientLabel });
+    const { slice } = readFileSlice({ wsName, relPath: args.path, startLine: args.startLine, endLine: args.endLine, clientLabel });
     return { result: textResult(slice), preview: slice.slice(0, 2200) };
+  }));
+
+  server.registerTool('batch_read', {
+    title: 'Batch Read Files',
+    description: 'Read up to 25 files concurrently in one MCP round-trip.',
+    inputSchema: {
+      workspace: z.string().optional(),
+      files: z.array(z.object({
+        workspace: z.string().optional(),
+        path: z.string(),
+        startLine: z.number().int().min(1).optional(),
+        endLine: z.number().int().min(1).optional()
+      })).min(1).max(25),
+      note: z.string().optional()
+    }
+  }, (args) => runObserved('batch_read', args, (w) => (w || 'multi') + ': ' + args.files.length + ' file(s)', async ({ wsName, clientLabel }) => {
+    const results = await Promise.all(args.files.map(async (f) => {
+      try {
+        const { resolved, slice, rangeTag } = readFileSlice({
+          wsName: f.workspace || wsName, relPath: f.path, startLine: f.startLine, endLine: f.endLine, clientLabel
+        });
+        return { ok: true, workspace: resolved.workspace, path: resolved.relPath, range: rangeTag, content: slice };
+      } catch (err) {
+        return { ok: false, path: f.path, error: err instanceof Error ? err.message : String(err) };
+      }
+    }));
+    return { result: textResult({ count: results.length, results }), preview: results.map((r) => (r.ok ? 'OK ' : 'ERR ') + r.path).join('\n') };
   }));
 
   async function mutateWithUndo({ wsName, relPath, clientLabel, sessionId, tool, note, computeNew }) {
     const resolved = workspace.resolvePath(wsName, relPath);
-    return workspace.withWriteLock(resolved.workspace, clientLabel, async () => {
+    const lockKey = resolved.workspace + '/' + resolved.relPath.toLowerCase();
+    return workspace.withWriteLock(lockKey, clientLabel, async () => {
       if (gate.needsApproval(tool, resolved.relPath)) {
         const ok = await gate.requestApproval({ client: clientLabel, workspace: resolved.workspace, tool, target: resolved.relPath, note, risk: tool === 'delete_file' ? 'HIGH' : 'MEDIUM' });
         if (!ok) return { blocked: true, result: errorResult('User rejected ' + tool + ' on ' + resolved.relPath) };
@@ -389,6 +449,104 @@ export function registerTools(server, ctx) {
       }
     }
     return { result: textResult({ workspace: resolved.workspace, scannedFiles: files.length, matchCount: matches.length, matches }) };
+  }));
+
+  server.registerTool('batch_write', {
+    title: 'Batch Write / Create Files',
+    description: 'Create or overwrite up to 25 files concurrently in one MCP round-trip (per-file locks + Turn Checkpoints).',
+    inputSchema: {
+      workspace: z.string().optional(),
+      files: z.array(z.object({
+        workspace: z.string().optional(),
+        path: z.string(),
+        content: z.string(),
+        overwrite: z.boolean().optional()
+      })).min(1).max(25),
+      note: z.string().optional()
+    }
+  }, (args) => runObserved('batch_write', { ...args, files: args.files.map((f) => ({ workspace: f.workspace, path: f.path, bytes: f.content.length })) }, (w) => (w || 'multi') + ': ' + args.files.length + ' file(s)', async ({ sid, wsName, clientLabel }) => {
+    const results = await Promise.all(args.files.map(async (f) => {
+      try {
+        const out = await mutateWithUndo({
+          wsName: f.workspace || wsName,
+          relPath: f.path,
+          clientLabel,
+          sessionId: sid,
+          tool: 'batch_write',
+          note: args.note,
+          computeNew: ({ existed }) => {
+            if (existed && f.overwrite === false) throw new Error('File already exists: ' + f.path);
+            return f.content;
+          }
+        });
+        const parsed = out.blocked ? { ok: false, blocked: true } : JSON.parse(out.result.content[0].text);
+        return { ...parsed, path: parsed.path || f.path };
+      } catch (err) {
+        return { ok: false, path: f.path, error: err instanceof Error ? err.message : String(err) };
+      }
+    }));
+    return {
+      result: textResult({ okCount: results.filter((r) => r.ok).length, total: results.length, results }),
+      preview: results.map((r) => (r.ok ? 'OK ' : 'ERR ') + (r.workspace || '') + '/' + r.path + ' ' + (r.delta || r.error || '')).join('\n')
+    };
+  }));
+
+  server.registerTool('batch_edit', {
+    title: 'Batch Surgical Edit Files',
+    description: 'Apply up to 25 surgical edits concurrently across files in one MCP round-trip (saves Turn Checkpoints).',
+    inputSchema: {
+      workspace: z.string().optional(),
+      edits: z.array(z.object({
+        workspace: z.string().optional(),
+        path: z.string(),
+        oldText: z.string(),
+        newText: z.string(),
+        replaceAll: z.boolean().optional()
+      })).min(1).max(25),
+      note: z.string().optional()
+    }
+  }, (args) => runObserved('batch_edit', { ...args, edits: args.edits.map((e) => ({ workspace: e.workspace, path: e.path })) }, (w) => (w || 'multi') + ': ' + args.edits.length + ' edit(s)', async ({ sid, wsName, clientLabel }) => {
+    const groups = new Map();
+    const results = [];
+    for (const e of args.edits) {
+      try {
+        const resolved = workspace.resolvePath(e.workspace || wsName, e.path);
+        const key = resolved.workspace + '/' + resolved.relPath.toLowerCase();
+        if (!groups.has(key)) groups.set(key, { wsName: resolved.workspace, relPath: resolved.relPath, items: [] });
+        groups.get(key).items.push(e);
+      } catch (err) {
+        results.push({ ok: false, path: e.path, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    const groupOut = await Promise.all([...groups.values()].map(async (g) => {
+      try {
+        const out = await mutateWithUndo({
+          wsName: g.wsName,
+          relPath: g.relPath,
+          clientLabel,
+          sessionId: sid,
+          tool: 'batch_edit',
+          note: args.note,
+          computeNew: ({ existed, prevContent }) => {
+            if (!existed) throw new Error('File not found: ' + g.relPath);
+            let next = prevContent;
+            for (const item of g.items) {
+              if (!next.includes(item.oldText)) throw new Error('oldText not found in ' + g.relPath);
+              next = item.replaceAll ? next.split(item.oldText).join(item.newText) : next.replace(item.oldText, item.newText);
+            }
+            return next;
+          }
+        });
+        return out.blocked ? { ok: false, path: g.relPath, blocked: true } : JSON.parse(out.result.content[0].text);
+      } catch (err) {
+        return { ok: false, path: g.relPath, error: err instanceof Error ? err.message : String(err) };
+      }
+    }));
+    const all = [...groupOut, ...results];
+    return {
+      result: textResult({ okCount: all.filter((r) => r.ok).length, total: all.length, results: all }),
+      preview: all.map((r) => (r.ok ? 'OK ' : 'ERR ') + (r.workspace || '') + '/' + r.path + ' ' + (r.delta || r.error || '')).join('\n')
+    };
   }));
 
   const gitTool = (name, title, extraSchema, buildArgs) => {

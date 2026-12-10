@@ -23,7 +23,7 @@ If a user hands you this repository in **Antigravity, Claude Code, Gemini CLI, C
 
 4. **Initialize `.env` (Zero Hardcoded Paths):**
    - If `.env` does not exist, copy `.env.example` to `.env` (or start the server once to auto-generate `MCP_AUTH_TOKEN`).
-   - Do **not** hardcode another machine's username; leave `ALLOWED_ROOT=` blank to auto-detect the user's Desktop folder, or set it to their preferred projects folder (e.g. `~/Desktop` or `D:\Projects`).
+   - Do **not** hardcode another machine's username; leave `ALLOWED_ROOTS=` blank to auto-detect the user's Desktop folder, or set comma-separated folders (e.g. `~/Desktop, D:\Projects`).
 
 5. **Detect & Wire Local AI CLIs (Optional Auto-Connect):**
    - Detect installed CLIs: `gemini`, `claude`, `codex`, `cursor`.

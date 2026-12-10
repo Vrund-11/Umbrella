@@ -78,12 +78,26 @@ export function writeEnvUpdates(updates, envPath = ENV_PATH) {
   fs.writeFileSync(envPath, envText, 'utf8');
 }
 
+export function parseAllowedRoots(raw) {
+  const rawParts = Array.isArray(raw)
+    ? raw
+    : String(raw || '').split(/[;,]/).map((s) => s.trim()).filter(Boolean);
+  const parts = rawParts.length ? rawParts.map((s) => expandUserPath(s)) : [getDefaultAllowedRoot()];
+  const seen = new Set();
+  const out = [];
+  for (const p of parts) {
+    const key = process.platform === 'win32' ? p.toLowerCase() : p;
+    if (!seen.has(key)) { seen.add(key); out.push(p); }
+  }
+  return out;
+}
+
 export function loadConfig(envPath = ENV_PATH) {
   fs.mkdirSync(STATE_DIR, { recursive: true });
   if (!fs.existsSync(envPath)) {
     const seed = fs.existsSync(EXAMPLE_ENV_PATH)
       ? fs.readFileSync(EXAMPLE_ENV_PATH, 'utf8')
-      : 'MCP_PORT=4317\nALLOWED_ROOT=\nMCP_AUTH_TOKEN=\nTUNNEL_PROVIDER=ngrok\nNGROK_AUTHTOKEN=\nNGROK_DOMAIN=\nTURBO_MODE=true\n';
+      : 'MCP_PORT=4317\nALLOWED_ROOTS=\nALLOWED_ROOT=\nMCP_AUTH_TOKEN=\nTUNNEL_PROVIDER=ngrok\nNGROK_AUTHTOKEN=\nNGROK_DOMAIN=\nTURBO_MODE=true\n';
     fs.writeFileSync(envPath, seed, 'utf8');
   }
 
@@ -96,10 +110,13 @@ export function loadConfig(envPath = ENV_PATH) {
 
   const get = (k, fallback = '') => (process.env[k] ?? fileVars[k] ?? fallback).trim();
   const ngrokDomain = get('NGROK_DOMAIN', '');
+  const rootsRaw = get('ALLOWED_ROOTS', '') || get('ALLOWED_ROOT', '');
+  const allowedRoots = parseAllowedRoots(rootsRaw);
 
   return {
     port: Number(get('MCP_PORT', '4317')) || 4317,
-    allowedRoot: expandUserPath(get('ALLOWED_ROOT', '')),
+    allowedRoot: allowedRoots[0],
+    allowedRoots,
     authToken: get('MCP_AUTH_TOKEN'),
     tunnelProvider: get('TUNNEL_PROVIDER', 'ngrok').toLowerCase(),
     ngrokAuthtoken: get('NGROK_AUTHTOKEN', ''),
