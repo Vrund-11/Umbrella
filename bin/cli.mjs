@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { exec, execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
@@ -17,16 +18,27 @@ import {
 const cmd = (process.argv[2] || 'start').toLowerCase();
 const flags = new Set(process.argv.slice(3));
 
-async function isAlive(port) {
-  try {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 1200);
-    const r = await fetch('http://127.0.0.1:' + port + '/api/config', { signal: ctrl.signal });
-    clearTimeout(t);
-    return r.ok ? await r.json() : null;
-  } catch {
-    return null;
-  }
+function localRequest(port, reqPath, method = 'GET') {
+  return new Promise((resolve) => {
+    const req = http.request(
+      { hostname: '127.0.0.1', port, path: reqPath, method, agent: false, timeout: 1200 },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          if (res.statusCode < 200 || res.statusCode >= 300) return resolve(null);
+          try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { resolve({ ok: true }); }
+        });
+      }
+    );
+    req.on('timeout', () => { req.destroy(); resolve(null); });
+    req.on('error', () => resolve(null));
+    req.end();
+  });
+}
+
+function isAlive(port) {
+  return localRequest(port, '/api/config', 'GET');
 }
 
 function readPid(filePath) {
@@ -87,12 +99,7 @@ function openObservatory(port) {
 }
 
 async function stopAll(port) {
-  try {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 1500);
-    await fetch('http://127.0.0.1:' + port + '/api/stop-daemon', { method: 'POST', signal: ctrl.signal });
-    clearTimeout(t);
-  } catch {}
+  await localRequest(port, '/api/stop-daemon', 'POST');
   await new Promise((r) => setTimeout(r, 350));
   const dpid = readPid(PID_PATH);
   if (dpid) {
@@ -213,6 +220,8 @@ if (cmd === 'start' || cmd === 'launch') {
       windowsHide: true,
       stdio: ['ignore', outFd, errFd]
     });
+    fs.closeSync(outFd);
+    fs.closeSync(errFd);
     child.unref();
     for (let i = 0; i < 40; i++) {
       await new Promise((r) => setTimeout(r, 200));
@@ -233,7 +242,6 @@ if (cmd === 'start' || cmd === 'launch') {
   console.log('Umbrella Observatory: http://127.0.0.1:' + cfg.port + '/ui');
   if (live?.publicUrl) console.log('Public MCP Endpoint:  ' + live.publicUrl);
   if (!flags.has('--no-browser')) openObservatory(cfg.port);
-  process.exit(0);
+} else {
+  console.log('Usage: umbrella <start|ui|status|stop|setup|shortcut>');
 }
-
-console.log('Usage: umbrella <start|ui|status|stop|setup|shortcut>');
