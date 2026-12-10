@@ -47,15 +47,18 @@ test('path jail blocks traversal, symlink/junction escapes, and identifies sensi
   const root = path.join(base, 'root');
   const app = path.join(root, 'app');
   const outside = path.join(base, 'outside');
+  const rootAlias = path.join(base, 'root-alias');
   fs.mkdirSync(app, { recursive: true });
   fs.mkdirSync(outside, { recursive: true });
   fs.writeFileSync(path.join(outside, 'secret.txt'), 'top-secret', 'utf8');
   fs.symlinkSync(outside, path.join(app, 'escape-link'), process.platform === 'win32' ? 'junction' : 'dir');
+  fs.symlinkSync(root, rootAlias, process.platform === 'win32' ? 'junction' : 'dir');
 
   try {
     const wm = new WorkspaceManager([root]);
     assert.throws(() => wm.resolvePath('app', '../outside/secret.txt'), WorkspaceSecurityError);
     assert.throws(() => wm.resolvePath('app', 'escape-link/secret.txt'), WorkspaceSecurityError);
+    assert.equal(wm.inferWorkspaceFromText(`node -e "console.log('${path.join(rootAlias, 'app').replace(/\\/g, '/')}')"`) , 'app');
 
     assert.equal(wm.isSensitive('.env'), true);
     assert.equal(wm.isSensitive('.env.production'), true);

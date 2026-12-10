@@ -16,7 +16,7 @@
     "stop": "node bin/cli.mjs stop",
     "setup": "node bin/cli.mjs setup",
     "shortcut": "node bin/cli.mjs shortcut",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/smoke.test.mjs tests/security.test.mjs"
   },
   "keywords": [
     "mcp",

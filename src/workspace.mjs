@@ -189,7 +189,7 @@ export class WorkspaceManager {
     return null;
   }
 
-  /** Infers actual target workspace name from command/text paths so telemetry never masks cross-repo work. */
+  /** Infers actual target workspace name from command/text paths (including symlinked paths like macOS /var -> /private/var). */
   inferWorkspaceFromText(text) {
     if (!text || typeof text !== 'string') return null;
     const normText = text.replace(/\\/g, '/').toLowerCase();
@@ -197,6 +197,13 @@ export class WorkspaceManager {
     for (const ws of list) {
       const p = ws.path.replace(/\\/g, '/').toLowerCase();
       if (normText.includes(p)) return ws.name;
+    }
+    const candidates = text.match(/(?:[A-Za-z]:[\\/]|\/)[^\s'"`),;]+/g) || [];
+    for (const cand of candidates) {
+      try {
+        const hit = this.findWorkspaceForAbsPath(cand);
+        if (hit) return hit.workspace;
+      } catch {}
     }
     return null;
   }
