@@ -158,7 +158,7 @@ if (cmd === 'status') {
   console.log('  Local MCP:  ', live.localUrl);
   console.log('  Public MCP: ', live.publicUrl || '(local-only or connecting)');
   console.log('  Domain Mode:', live.isStaticDomain ? 'Static Domain' : 'Temporary URL');
-  console.log('  Root Folder:', live.allowedRoot);
+  console.log('  Root Folders:', (live.allowedRoots || [live.allowedRoot]).join(', '));
   process.exit(0);
 }
 
@@ -181,12 +181,16 @@ if (cmd === 'shortcut') {
 if (cmd === 'setup') {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   console.log('\nUmbrella (LocalBridge OS) - Quick Setup\n');
-  const rootAns = await rl.question('Root projects folder [' + cfg.allowedRoot + ']: ');
+  const currentRoots = (cfg.allowedRoots || [cfg.allowedRoot]).join(', ');
+  const rootAns = await rl.question('Root project folders (comma-separated) [' + currentRoots + ']: ');
   const tokenAns = await rl.question('ngrok Authtoken (blank for local-only mode) [' + (cfg.ngrokAuthtoken ? '***set***' : 'none') + ']: ');
   const domainAns = await rl.question('Free static ngrok domain (optional, prevents URL resets) [' + (cfg.ngrokDomain || 'ephemeral') + ']: ');
   rl.close();
   const updates = {};
-  if (rootAns.trim()) updates.ALLOWED_ROOT = rootAns.trim();
+  if (rootAns.trim()) {
+    updates.ALLOWED_ROOTS = rootAns.trim();
+    updates.ALLOWED_ROOT = rootAns.split(/[;,]/)[0].trim();
+  }
   if (tokenAns.trim()) {
     updates.NGROK_AUTHTOKEN = tokenAns.trim();
     updates.TUNNEL_PROVIDER = 'ngrok';
