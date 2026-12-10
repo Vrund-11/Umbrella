@@ -1,0 +1,44 @@
+{
+  "name": "umbrella-localbridge",
+  "version": "1.0.0",
+  "description": "Umbrella (LocalBridge OS) — Zero-config, 0 MB idle MCP bridge connecting Gemini Web, ChatGPT, Claude Web, and local CLIs to your local folders with live Forensic Mission Observatory.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "umbrella": "bin/cli.mjs",
+    "localbridge": "bin/cli.mjs"
+  },
+  "scripts": {
+    "start": "node bin/cli.mjs start",
+    "daemon": "node src/server.mjs",
+    "ui": "node bin/cli.mjs ui",
+    "status": "node bin/cli.mjs status",
+    "stop": "node bin/cli.mjs stop",
+    "setup": "node bin/cli.mjs setup",
+    "shortcut": "node bin/cli.mjs shortcut",
+    "test": "node --test tests/smoke.test.mjs"
+  },
+  "keywords": [
+    "mcp",
+    "localbridge",
+    "umbrella",
+    "gemini",
+    "claude",
+    "chatgpt",
+    "ai-tools",
+    "observatory",
+    "ngrok"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Vrund-11/Umbrella.git"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "@ngrok/ngrok": "^1.7.0",
+    "zod": "^3.24.0"
+  }
+}

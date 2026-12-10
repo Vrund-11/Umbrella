@@ -1,0 +1,112 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+export const DAEMON_ROOT = path.resolve(__dirname, '..');
+export const ENV_PATH = path.join(DAEMON_ROOT, '.env');
+export const EXAMPLE_ENV_PATH = path.join(DAEMON_ROOT, '.env.example');
+export const STATE_DIR = path.join(DAEMON_ROOT, '.localbridge');
+export const AUDIT_LOG_PATH = path.join(STATE_DIR, 'logs', 'audit.jsonl');
+export const CONTEXT_DIR = path.join(STATE_DIR, 'context');
+export const HANDOFF_PATH = path.join(STATE_DIR, 'handoff.json');
+export const AUTH_STATE_PATH = path.join(STATE_DIR, 'auth-state.json');
+export const PID_PATH = path.join(STATE_DIR, 'daemon.pid');
+export const TRAY_PID_PATH = path.join(STATE_DIR, 'tray.pid');
+export const UI_PROFILE_DIR = path.join(STATE_DIR, 'ui-profile');
+
+export function getDefaultAllowedRoot() {
+  const home = os.homedir();
+  const candidates = [
+    path.join(home, 'OneDrive', 'Desktop'),
+    path.join(home, 'Desktop'),
+    home
+  ];
+  for (const dir of candidates) {
+    try {
+      if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
+        return path.resolve(dir);
+      }
+    } catch {}
+  }
+  return path.resolve(process.cwd());
+}
+
+export function expandUserPath(input) {
+  const trimmed = String(input || '').trim();
+  if (!trimmed) return getDefaultAllowedRoot();
+  if (trimmed === '~') return os.homedir();
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    return path.resolve(os.homedir(), trimmed.slice(2));
+  }
+  return path.resolve(trimmed);
+}
+
+export function parseEnvText(text) {
+  const out = {};
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const k = line.slice(0, eq).trim();
+    let v = line.slice(eq + 1).trim();
+    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+      v = v.slice(1, -1);
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
+export function writeEnvUpdates(updates, envPath = ENV_PATH) {
+  let envText = fs.existsSync(envPath)
+    ? fs.readFileSync(envPath, 'utf8')
+    : (fs.existsSync(EXAMPLE_ENV_PATH) ? fs.readFileSync(EXAMPLE_ENV_PATH, 'utf8') : '');
+  for (const [key, rawVal] of Object.entries(updates)) {
+    if (rawVal === undefined) continue;
+    const val = String(rawVal).replace(/[\r\n]/g, '').trim();
+    const rx = new RegExp('^' + key + '=.*$', 'm');
+    if (rx.test(envText)) {
+      envText = envText.replace(rx, key + '=' + val);
+    } else {
+      envText = envText.replace(/\s*$/, '') + '\n' + key + '=' + val + '\n';
+    }
+  }
+  fs.writeFileSync(envPath, envText, 'utf8');
+}
+
+export function loadConfig(envPath = ENV_PATH) {
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+  if (!fs.existsSync(envPath)) {
+    const seed = fs.existsSync(EXAMPLE_ENV_PATH)
+      ? fs.readFileSync(EXAMPLE_ENV_PATH, 'utf8')
+      : 'MCP_PORT=4317\nALLOWED_ROOT=\nMCP_AUTH_TOKEN=\nTUNNEL_PROVIDER=ngrok\nNGROK_AUTHTOKEN=\nNGROK_DOMAIN=\nTURBO_MODE=true\n';
+    fs.writeFileSync(envPath, seed, 'utf8');
+  }
+
+  const fileVars = parseEnvText(fs.readFileSync(envPath, 'utf8'));
+  if (!fileVars.MCP_AUTH_TOKEN) {
+    const generated = 'umb_' + crypto.randomBytes(20).toString('hex');
+    fileVars.MCP_AUTH_TOKEN = generated;
+    writeEnvUpdates({ MCP_AUTH_TOKEN: generated }, envPath);
+  }
+
+  const get = (k, fallback = '') => (process.env[k] ?? fileVars[k] ?? fallback).trim();
+  const ngrokDomain = get('NGROK_DOMAIN', '');
+
+  return {
+    port: Number(get('MCP_PORT', '4317')) || 4317,
+    allowedRoot: expandUserPath(get('ALLOWED_ROOT', '')),
+    authToken: get('MCP_AUTH_TOKEN'),
+    tunnelProvider: get('TUNNEL_PROVIDER', 'ngrok').toLowerCase(),
+    ngrokAuthtoken: get('NGROK_AUTHTOKEN', ''),
+    ngrokDomain,
+    isStaticDomain: Boolean(ngrokDomain),
+    turboMode: get('TURBO_MODE', 'true').toLowerCase() !== 'false',
+    maxFileBytes: Number(get('MAX_FILE_BYTES', String(5 * 1024 * 1024))) || 5 * 1024 * 1024,
+    commandTimeoutMs: Number(get('COMMAND_TIMEOUT_MS', '120000')) || 120000
+  };
+}
