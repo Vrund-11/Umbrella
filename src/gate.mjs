@@ -11,14 +11,15 @@ export class ApprovalGate {
   setTurboMode(enabled) {
     this.turboMode = Boolean(enabled);
     if (this.turboMode) {
-      for (const [id] of this.pending) this.resolve(id, true);
+      // A mode change never authorizes requests queued under the previous policy.
+      for (const [id] of this.pending) this.resolve(id, false);
     }
     this.telemetry.broadcast('gate', this.snapshot());
   }
 
   needsApproval(tool) {
     if (this.turboMode) return false;
-    return tool === 'delete_file' || tool === 'delete_directory' || tool === 'run_command' || tool === 'start_process';
+    return tool === 'delete_file' || tool === 'delete_directory' || tool === 'run_command' || tool === 'start_process' || tool === 'send_process_input' || tool === 'agy_fast';
   }
 
   requestApproval({ client, workspace, tool, target, note, risk = 'MEDIUM' }) {

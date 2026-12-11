@@ -16,7 +16,7 @@
     "stop": "node bin/cli.mjs stop",
     "setup": "node bin/cli.mjs setup",
     "shortcut": "node bin/cli.mjs shortcut",
-    "test": "node --test tests/smoke.test.mjs tests/security.test.mjs"
+    "test": "node --test tests/smoke.test.mjs tests/security.test.mjs tests/hardening.test.mjs"
   },
   "keywords": [
     "mcp",
@@ -39,6 +39,6 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
     "@ngrok/ngrok": "^1.7.0",
-    "zod": "^3.24.0"
+    "zod": "^4.6.6"
   }
 }
