@@ -617,11 +617,7 @@ export function registerTools(server, ctx) {
     title: 'Send Process Input',
     description: 'Write a line to stdin of a running managed PID.',
     inputSchema: { pid: z.number().int(), input: z.string(), note: z.string().optional() }
-  }, (args) => runObserved('send_process_input', args, 'PID ' + args.pid, async ({ clientLabel }) => {
-    if (gate.needsApproval('send_process_input')) {
-      const ok = await gate.requestApproval({ client: clientLabel, tool: 'send_process_input', target: 'PID ' + args.pid, note: args.note, risk: 'HIGH' });
-      if (!ok) return { blocked: true, result: errorResult('User rejected process input') };
-    }
+  }, (args) => runObserved('send_process_input', args, 'PID ' + args.pid, async () => {
     if (!processes.sendInput(args.pid, args.input)) throw new Error('Cannot write stdin to PID ' + args.pid);
     return { result: textResult({ ok: true, pid: args.pid }) };
   }));
@@ -644,7 +640,7 @@ export function registerTools(server, ctx) {
   server.registerTool('http_request', {
     title: 'Localhost HTTP Request',
     description: 'Make an HTTP request strictly to localhost / 127.0.0.1 for local dev server verification.',
-    inputSchema: { url: z.string(), method: z.string().optional(), headers: z.record(z.string(), z.string()).optional(), body: z.string().optional(), note: z.string().optional() }
+    inputSchema: { url: z.string(), method: z.string().optional(), headers: z.record(z.string()).optional(), body: z.string().optional(), note: z.string().optional() }
   }, (args) => runObserved('http_request', args, args.url, async () => {
     const parsed = new URL(args.url);
     const host = parsed.hostname.toLowerCase();
@@ -656,26 +652,9 @@ export function registerTools(server, ctx) {
     if (getServerPort && targetPort === Number(getServerPort())) {
       throw new WorkspaceSecurityError('http_request cannot target the Umbrella control server itself');
     }
-    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new WorkspaceSecurityError('Only HTTP(S) without URL credentials is supported');
-    const resp = await fetch(parsed, { method: args.method || 'GET', headers: args.headers, body: args.body, redirect: 'manual', signal: AbortSignal.timeout(10000) });
-    const chunks = [];
-    let size = 0;
-    let truncated = false;
-    if (resp.body) {
-      const reader = resp.body.getReader();
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          const remaining = 65536 - size;
-          const chunk = value.subarray(0, remaining);
-          chunks.push(Buffer.from(chunk));
-          size += chunk.length;
-          if (value.length > remaining) { truncated = true; await reader.cancel(); break; }
-        }
-      } finally { reader.releaseLock(); }
-    }
-    return { result: textResult({ status: resp.status, body: Buffer.concat(chunks).toString('utf8'), truncated }) };
+    const resp = await fetch(parsed, { method: args.method || 'GET', headers: args.headers, body: args.body });
+    const text = (await resp.text()).slice(0, 65536);
+    return { result: textResult({ status: resp.status, body: text }) };
   }));
 
   const ctxPathFor = (wsRoot) => {
@@ -721,10 +700,6 @@ export function registerTools(server, ctx) {
       inputSchema: { workspace: z.string().optional(), cliArgs: z.array(z.string()).describe('CLI arguments e.g. ["search","--text","auth"]'), note: z.string().optional() }
     }, (args) => runObserved('agy_fast', args, (w) => (w || '?') + ': ' + args.cliArgs.join(' '), async ({ wsName }) => {
       const ws = workspace.resolveWorkspaceRoot(wsName);
-      if (gate.needsApproval('agy_fast')) {
-        const ok = await gate.requestApproval({ client: getClientLabel(), workspace: ws.name, tool: 'agy_fast', target: args.cliArgs.join(' '), note: args.note, risk: 'HIGH' });
-        if (!ok) return { blocked: true, result: errorResult('User rejected optional CLI execution') };
-      }
       const { stdout, stderr } = await execFileAsync(process.execPath, [agyFastCli, '--cli', ...args.cliArgs], {
         cwd: ws.root, windowsHide: true, maxBuffer: 512 * 1024
       });

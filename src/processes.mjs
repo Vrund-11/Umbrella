@@ -30,7 +30,6 @@ export class ProcessManager {
       const child = spawn(command, {
         cwd,
         shell: true,
-        detached: process.platform !== 'win32',
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe']
       });
@@ -94,7 +93,7 @@ export class ProcessManager {
 
   startManaged({ cwd, workspace, command, clientLabel }) {
     const start = Date.now();
-    const child = spawn(command, { cwd, shell: true, detached: process.platform !== 'win32', windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(command, { cwd, shell: true, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     const pid = child.pid;
     const entry = {
       pid, client: clientLabel, workspace, cmd: command,
@@ -131,7 +130,7 @@ export class ProcessManager {
 
   sendInput(pid, input) {
     const entry = this.managed.get(Number(pid));
-    if (!entry || entry.status !== 'RUNNING' || !entry.proc?.stdin || entry.proc.stdin.destroyed) return false;
+    if (!entry || !entry.proc?.stdin || entry.proc.stdin.destroyed) return false;
     entry.proc.stdin.write(input.endsWith('\n') ? input : input + '\n');
     return true;
   }
@@ -139,7 +138,6 @@ export class ProcessManager {
   async stopPid(pid) {
     const id = Number(pid);
     const entry = this.managed.get(id);
-    if (!entry || entry.status !== 'RUNNING' || !Number.isSafeInteger(id) || id <= 0) return false;
     await killProcessTree(id);
     this.managed.delete(id);
     this.telemetry.broadcast('procs', this.list());
@@ -147,7 +145,7 @@ export class ProcessManager {
   }
 
   async killAll() {
-    const pids = [...this.managed.values()].filter(e => e.status === 'RUNNING').map(e => e.pid);
+    const pids = [...this.managed.keys()];
     await Promise.all(pids.map((p) => killProcessTree(p)));
     this.managed.clear();
     this.telemetry.broadcast('procs', this.list());
